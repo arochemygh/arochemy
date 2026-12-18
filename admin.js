@@ -251,10 +251,10 @@ async function initDashboard() {
 
   orders.forEach(o => {
     const ts = toDate(o.createdAt);
-    if (ts.getMonth() === month && ts.getFullYear() === year && o.status !== 'cancel')
+    if (ts.getMonth() === month && ts.getFullYear() === year && isRevenueOrder(o))
       monthlyRevenue += Number(o.total || 0);
     if (o.status === 'done') completedCount++;
-    else if (o.status !== 'cancel') pendingCount++;
+    else if (!['cancel','refunded'].includes(o.status)) pendingCount++;
   });
 
   setText('#stat-orders',   orders.length);
@@ -274,7 +274,7 @@ async function initDashboard() {
         tr.innerHTML = `
           <td class="td-name">${escHtml(o.customerName || '—')}</td>
           <td>NT$ ${Number(o.total || 0).toLocaleString()}</td>
-          <td><span class="badge badge-${o.status || 'pending'}">${statusLabel(o.status)}</span></td>
+          <td><span class="badge badge-${o.status || 'pending'}">${orderStatusLabel(o)}</span></td>
           <td>${formatDate(o.createdAt)}</td>
         `;
         tbody.appendChild(tr);
@@ -1112,18 +1112,74 @@ async function openNewsletterModal(articleId, articleTitle) {
 }
 
 
+function isRevenueOrder(o) {
+  return !['cancel','refunded'].includes(o.status) &&
+    (o.paymentStatus === 'paid' || (!o.paymentStatus && ['paid','shipped','done'].includes(o.status)));
+}
+function orderStatusLabel(o) {
+  return o.paymentStatus === 'pending' && o.status === 'pending' ? '待確認付款' : statusLabel(o.status);
+}
+function orderStatusOptions(o) {
+  if (o.paymentStatus === 'pending') return ['pending','paid','cancel'];
+  return ['pending','paid','shipped','done','cancel','refunded'].filter(s => !(o.paymentStatus === 'paid' && s === 'pending'));
+}
+async function queryOrderPayment(orderId) {
+  const user = auth.currentUser;
+  if (!user) throw new Error('登入狀態已失效，請重新登入');
+  const token = await user.getIdToken();
+  const res = await fetch(`https://arochemy-backend-production.up.railway.app/api/payment/query/${encodeURIComponent(orderId)}`, {
+    method: 'POST', headers: { Authorization: `Bearer ${token}` }
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const e = new Error(data.error || '付款查詢失敗'); e.manualAvailable = data.manualAvailable === true; throw e;
+  }
+  return data;
+}
+async function handlePaymentQuery(orderId) {
+  const data = await queryOrderPayment(orderId);
+  toast(data.message, data.paid ? 'success' : 'info');
+  return data;
+}
+async function requestManualConfirmation(order) {
+  if (!order?.payment?.merchantOrderNo) throw new Error('缺少藍新訂單編號');
+  try {
+    const result = await queryOrderPayment(order.id);
+    if (result.paid) return { alreadyConfirmed: true };
+    throw new Error(result.message + '，不可標記為已付款');
+  } catch (e) {
+    if (!e.manualAvailable) throw e;
+  }
+  if (!confirm(`藍新 API 暫時無法查詢。只有在已於藍新後台核對付款成功、商店訂單編號 ${order.payment.merchantOrderNo} 與金額 NT$ ${Number(order.total).toLocaleString()} 完全一致、且未退款時，才可人工確認。是否已核對？`)) throw new Error('已取消人工確認');
+  const tradeNo = prompt('請輸入藍新交易序號（不是商店訂單編號）');
+  if (!tradeNo) throw new Error('已取消人工確認');
+  const payTime = prompt('請輸入藍新顯示的付款時間（YYYY-MM-DD HH:mm:ss）');
+  if (!payTime) throw new Error('已取消人工確認');
+  const paymentType = prompt('請輸入付款方式（CREDIT / WEBATM / APPLEPAY 等）', 'CREDIT');
+  if (!paymentType) throw new Error('已取消人工確認');
+  const reason = prompt('請填寫人工確認原因及核對依據（至少5字）');
+  if (!reason || reason.trim().length < 5) throw new Error('請填寫完整核對依據');
+  if (!confirm('確認將訂單標記為已付款，並執行庫存、銷量、優惠券及付款通知流程？')) throw new Error('已取消人工確認');
+  return { verified: true, tradeNo, payTime, paymentType, reason };
+}
 async function updateOrderStatus(orderId, { status, trackingNumber }) {
   const user = auth.currentUser;
   if (!user) throw new Error('登入狀態已失效，請重新登入');
   const token = await user.getIdToken();
 
+  const order = allOrders.find(o => o.id === orderId);
+  let manualPayment;
+  if (status === 'paid' && order?.paymentStatus === 'pending') {
+    manualPayment = await requestManualConfirmation(order);
+    if (manualPayment.alreadyConfirmed) return { success: true };
+  }
   const res = await fetch(`https://arochemy-backend-production.up.railway.app/api/orders/${orderId}/status`, {
     method: 'PATCH',
     headers: {
       'Content-Type': 'application/json',
       'Authorization': `Bearer ${token}`,
     },
-    body: JSON.stringify({ status, trackingNumber: trackingNumber || '' }),
+    body: JSON.stringify({ status, trackingNumber: trackingNumber || '', manualPayment }),
   });
 
   const data = await res.json().catch(() => ({}));
@@ -1176,10 +1232,10 @@ async function loadOrders(statusFilter = null) {
 
   allOrders.forEach(o => {
     const ts = toDate(o.createdAt);
-    if (ts.getMonth() === month && ts.getFullYear() === year && o.status !== 'cancel')
+    if (ts.getMonth() === month && ts.getFullYear() === year && isRevenueOrder(o))
       monthRevenue += Number(o.total || 0);
     if (o.status === 'done') doneCnt++;
-    else if (o.status !== 'cancel') pendingCnt++;
+    else if (!['cancel','refunded'].includes(o.status)) pendingCnt++;
   });
 
   setText('#orders-month-revenue', 'NT$ ' + monthRevenue.toLocaleString());
@@ -1196,19 +1252,20 @@ async function loadOrders(statusFilter = null) {
       const tr = document.createElement('tr');
       tr.innerHTML = `
         <td style="font-family:monospace;font-size:11px;color:var(--text-muted)">#${shortId}</td>
-        <td class="td-name">${escHtml(o.customerName || '—')}${o.stockShortage ? ' <span title="已付款但庫存不足，需人工處理" style="color:#b94a48;font-size:11px;font-weight:700;white-space:nowrap">⚠ 庫存不足</span>' : ''}</td>
+        <td class="td-name">${escHtml(o.customerName || '—')}${o.paymentNeedsReview ? ' <span style="color:#b94a48;font-size:11px">⚠ 付款需確認</span>' : ''}${o.stockShortage ? ' <span title="已付款但庫存不足，需人工處理" style="color:#b94a48;font-size:11px;font-weight:700;white-space:nowrap">⚠ 庫存不足</span>' : ''}</td>
         <td style="font-size:12px;color:var(--text-secondary)">${escHtml(o.customerEmail || '—')}</td>
         <td style="font-size:12px">${escHtml(o.shippingMethod || '—')}</td>
         <td style="color:var(--accent);font-weight:500">NT$ ${Number(o.total||0).toLocaleString()}</td>
         <td>
           <select class="status-select-inline" data-id="${o.id}">
-            ${['pending','paid','shipped','done','cancel','refunded'].map(s =>
-              `<option value="${s}" ${o.status===s?'selected':''}>${statusLabel(s)}</option>`
+            ${orderStatusOptions(o).map(s =>
+              `<option value="${s}" ${o.status===s?'selected':''}>${s === 'pending' && o.paymentStatus === 'pending' ? '待確認付款' : statusLabel(s)}</option>`
             ).join('')}
           </select>
         </td>
         <td>
           <button class="btn btn-sm btn-secondary view-order-btn" data-id="${o.id}">查看</button>
+          ${o.paymentStatus === 'pending' ? `<button class="btn btn-sm btn-secondary query-payment-btn" data-id="${o.id}">查詢付款狀態</button>` : ''}
         </td>
       `;
       tbody.appendChild(tr);
@@ -1234,6 +1291,14 @@ async function loadOrders(statusFilter = null) {
       });
     });
 
+    $$('.query-payment-btn').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        btn.disabled = true; btn.textContent = '查詢中…';
+        try { await handlePaymentQuery(btn.dataset.id); await loadOrders(); }
+        catch (e) { toast(e.message, 'error'); }
+        finally { btn.disabled = false; btn.textContent = '查詢付款狀態'; }
+      });
+    });
     $$('.view-order-btn').forEach(btn => {
       btn.addEventListener('click', () => {
         const o = allOrders.find(x => x.id === btn.dataset.id);
@@ -1261,6 +1326,17 @@ function initOrdersPage() {
     });
   });
 
+  $('#order-detail-query-payment-btn')?.addEventListener('click', async () => {
+    if (!currentEditingOrderId) return;
+    const btn = $('#order-detail-query-payment-btn');
+    const errorEl = $('#order-detail-status-error');
+    btn.disabled = true; btn.textContent = '查詢中…'; errorEl.style.display = 'none';
+    try {
+      const data = await handlePaymentQuery(currentEditingOrderId);
+      if (data.paid) { closeModal('order-detail-modal'); await loadOrders(); }
+    } catch (e) { errorEl.textContent = e.message; errorEl.style.display = ''; }
+    finally { btn.disabled = false; btn.textContent = '查詢付款狀態'; }
+  });
   $('#order-detail-save-status-btn')?.addEventListener('click', async () => {
     if (!currentEditingOrderId) return;
 
@@ -1303,10 +1379,17 @@ function openOrderDetail(o) {
         .map(i => `${i.name || ''}（${i.spec || ''}）訂購 ${i.requested}／付款當下庫存 ${i.available}`).join('；') + '\n'
     : '';
   setText('#order-detail-note',  shortageNote + (o.note || '（無備註）'));
-  setText('#order-detail-status', statusLabel(o.status));
+  setText('#order-detail-status', orderStatusLabel(o));
 
   currentEditingOrderId = o.id;
+  $('#order-detail-status-select').innerHTML = orderStatusOptions(o).map(s =>
+    `<option value="${s}">${s === 'pending' && o.paymentStatus === 'pending' ? '待確認付款' : statusLabel(s)}</option>`
+  ).join('');
   setValue('#order-detail-status-select', o.status || 'pending');
+  $('#order-detail-query-payment-btn').style.display = o.paymentStatus === 'pending' ? '' : 'none';
+  setText('#order-detail-payment-info', o.paymentStatus === 'pending'
+    ? '尚未確認付款，請先查詢。藍新商店訂單編號：' + (o.payment?.merchantOrderNo || '—')
+    : o.paymentNeedsReview ? '⚠ ' + (o.paymentReviewReason || '付款需人工確認') : '');
   setValue('#order-detail-tracking-input', o.trackingNumber || '');
   $('#order-detail-status-error').style.display = 'none';
 
@@ -1351,7 +1434,7 @@ async function renderSalesRank(containerSel, limit = 5, ordersData = null) {
   const salesMap  = {};
 
   orders.forEach(o => {
-    if (o.status === 'cancel') return;
+    if (!isRevenueOrder(o)) return;
     (o.items || []).forEach(item => {
       const key = item.productId || item.name || '未知';
       if (!salesMap[key]) salesMap[key] = { name: item.name || key, qty: 0, category: item.category || '' };

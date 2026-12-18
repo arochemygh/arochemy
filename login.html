@@ -890,7 +890,7 @@ function renderMyOrders(orders, user) {
   listEl.innerHTML = sorted.map((o, i) => {
     const shortId    = String(o.id || '').slice(-6).toUpperCase();
     const dateStr    = formatOrderDate(o.createdAt);
-    const statusText = ORDER_STATUS_LABEL[o.status] || o.status || '—';
+    const statusText = o.paymentStatus === 'pending' && o.status === 'pending' ? '待確認付款' : ORDER_STATUS_LABEL[o.status] || o.status || '—';
 
     const itemsHtml = (o.items || []).map(item => {
       const sub = (Number(item.price) || 0) * (Number(item.qty) || 1);

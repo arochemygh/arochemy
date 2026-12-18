@@ -343,7 +343,7 @@
 
       <div class="filter-chips" id="orders-status-filter">
         <button class="filter-chip active" data-status="all">全部</button>
-        <button class="filter-chip" data-status="pending">待處理</button>
+        <button class="filter-chip" data-status="pending">待處理／待確認付款</button>
         <button class="filter-chip" data-status="paid">已付款</button>
         <button class="filter-chip" data-status="shipped">已出貨</button>
         <button class="filter-chip" data-status="done">已完成</button>
@@ -1047,6 +1047,8 @@
             <input type="text" id="order-detail-tracking-input" placeholder="選填，出貨時可填寫">
           </div>
         </div>
+        <p id="order-detail-payment-info" style="font-size:13px;color:var(--text-secondary);overflow-wrap:anywhere"></p>
+        <button class="btn btn-secondary" id="order-detail-query-payment-btn" type="button" style="display:none;margin-top:8px">查詢付款狀態</button>
         <div id="order-detail-status-error" style="display:none;color:var(--danger);font-size:13px;margin-top:8px"></div>
         <button class="btn btn-accent" id="order-detail-save-status-btn" style="margin-top:12px">儲存狀態</button>
       </div>
@@ -1100,6 +1102,6 @@
   </div>
 </div>
 
-<script src="admin.js?v=1782197764"></script>
+<script src="admin.js?v=20261219-payment"></script>
 </body>
 </html>
