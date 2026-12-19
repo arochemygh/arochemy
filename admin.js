@@ -1120,8 +1120,14 @@ function orderStatusLabel(o) {
   return o.paymentStatus === 'pending' && o.status === 'pending' ? '待確認付款' : statusLabel(o.status);
 }
 function orderStatusOptions(o) {
-  if (o.paymentStatus === 'pending') return ['pending','paid','cancel'];
-  return ['pending','paid','shipped','done','cancel','refunded'].filter(s => !(o.paymentStatus === 'paid' && s === 'pending'));
+  if (o.paymentStatus === 'pending' && o.status === 'cancel')
+    return ['pending', 'cancel'];
+
+  if (o.paymentStatus === 'pending')
+    return ['pending', 'paid', 'cancel'];
+
+  return ['pending','paid','shipped','done','cancel','refunded']
+    .filter(s => !(o.paymentStatus === 'paid' && s === 'pending'));
 }
 async function queryOrderPayment(orderId) {
   const user = auth.currentUser;
@@ -1170,6 +1176,9 @@ async function updateOrderStatus(orderId, { status, trackingNumber }) {
   const order = allOrders.find(o => o.id === orderId);
   let manualPayment;
   if (status === 'paid' && order?.paymentStatus === 'pending') {
+    if (order.status !== 'pending') {
+      throw new Error('請先將訂單恢復為待確認付款，再查詢付款狀態');
+    }
     manualPayment = await requestManualConfirmation(order);
     if (manualPayment.alreadyConfirmed) return { success: true };
   }
@@ -1265,7 +1274,7 @@ async function loadOrders(statusFilter = null) {
         </td>
         <td>
           <button class="btn btn-sm btn-secondary view-order-btn" data-id="${o.id}">查看</button>
-          ${o.paymentStatus === 'pending' ? `<button class="btn btn-sm btn-secondary query-payment-btn" data-id="${o.id}">查詢付款狀態</button>` : ''}
+          ${o.paymentStatus === 'pending' && o.status === 'pending' ? `<button class="btn btn-sm btn-secondary query-payment-btn" data-id="${o.id}">查詢付款狀態</button>` : ''}
         </td>
       `;
       tbody.appendChild(tr);
@@ -1386,10 +1395,15 @@ function openOrderDetail(o) {
     `<option value="${s}">${s === 'pending' && o.paymentStatus === 'pending' ? '待確認付款' : statusLabel(s)}</option>`
   ).join('');
   setValue('#order-detail-status-select', o.status || 'pending');
-  $('#order-detail-query-payment-btn').style.display = o.paymentStatus === 'pending' ? '' : 'none';
-  setText('#order-detail-payment-info', o.paymentStatus === 'pending'
-    ? '尚未確認付款，請先查詢。藍新商店訂單編號：' + (o.payment?.merchantOrderNo || '—')
-    : o.paymentNeedsReview ? '⚠ ' + (o.paymentReviewReason || '付款需人工確認') : '');
+  $('#order-detail-query-payment-btn').style.display =
+    o.paymentStatus === 'pending' && o.status === 'pending' ? '' : 'none';
+  setText('#order-detail-payment-info', o.paymentNeedsReview
+    ? '⚠ ' + (o.paymentReviewReason || '付款需人工確認')
+    : o.status === 'cancel' && o.paymentStatus === 'pending'
+      ? '此訂單已取消，尚未確認付款。'
+      : o.paymentStatus === 'pending' && o.status === 'pending'
+        ? '尚未確認付款，請先查詢。藍新商店訂單編號：' + (o.payment?.merchantOrderNo || '—')
+        : '');
   setValue('#order-detail-tracking-input', o.trackingNumber || '');
   $('#order-detail-status-error').style.display = 'none';
 
